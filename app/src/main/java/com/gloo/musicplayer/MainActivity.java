@@ -8,7 +8,9 @@ import android.view.View;
 import android.widget.ImageView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import androidx.annotation.NonNull;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -17,6 +19,10 @@ import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoPlayer;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -34,6 +40,9 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
     private MusicRepository musicRepository;
     private List<AudioModel> audioList = new ArrayList<>();
     private MusicAdapter musicAdapter;
+
+    // ExoPlayer instance
+    private ExoPlayer player;
 
     // UI Components
     private RecyclerView rvMusicList;
@@ -84,6 +93,7 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
 
         initViews();
         setupRecyclerView();
+        initPlayer();
 
         musicRepository = new MusicRepository();
 
@@ -111,15 +121,38 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
         btnPlayPause = findViewById(R.id.btnPlayPause);
         btnNext = findViewById(R.id.btnNext);
 
-        btnPlayPause.setOnClickListener(v -> onPlayPauseClicked());
-        btnPrevious.setOnClickListener(v -> onPreviousClicked());
-        btnNext.setOnClickListener(v -> onNextClicked());
+        btnPlayPause.setOnClickListener(v -> togglePlayPause());
+        btnPrevious.setOnClickListener(v -> playPrevious());
+        btnNext.setOnClickListener(v -> playNext());
     }
 
     private void setupRecyclerView() {
         musicAdapter = new MusicAdapter(this, this);
         rvMusicList.setLayoutManager(new LinearLayoutManager(this));
         rvMusicList.setAdapter(musicAdapter);
+    }
+
+    private void initPlayer() {
+        player = new ExoPlayer.Builder(this).build();
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onPlaybackStateChanged(int playbackState) {
+                if (playbackState == Player.STATE_ENDED) {
+                    playNext();
+                }
+            }
+
+            @Override
+            public void onIsPlayingChanged(boolean isPlaying) {
+                updatePlayPauseIcon(isPlaying);
+            }
+
+            @Override
+            public void onPlayerError(@NonNull PlaybackException error) {
+                Toast.makeText(MainActivity.this, "Playback error: " + error.getMessage(), Toast.LENGTH_SHORT).show();
+                updatePlayPauseIcon(false);
+            }
+        });
     }
 
     private boolean hasStoragePermission() {
@@ -161,7 +194,8 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
             rvMusicList.setVisibility(View.VISIBLE);
             layoutEmptyState.setVisibility(View.GONE);
             musicAdapter.setAudioList(audioList);
-            tvSongCount.setText(audioList.size() + " tracks available");
+            tvSongCount.setText(String.format(java.util.Locale.getDefault(), "%d tracks available", audioList.size()));
+
         }
     }
 
@@ -174,29 +208,76 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
 
     @Override
     public void onSongClick(AudioModel audioModel, int position) {
-        currentPlayingSong = audioModel;
-        currentPlayingIndex = position;
-        musicAdapter.setSelectedPosition(position);
+        playSong(position);
+    }
 
-        tvPlayerTitle.setText(audioModel.getTitle());
-        tvPlayerArtist.setText(audioModel.getArtist());
+    public void playSong(int index) {
+        if (audioList.isEmpty() || index < 0 || index >= audioList.size()) {
+            return;
+        }
+
+        currentPlayingIndex = index;
+        currentPlayingSong = audioList.get(index);
+        musicAdapter.setSelectedPosition(index);
+
+        tvPlayerTitle.setText(currentPlayingSong.getTitle());
+        tvPlayerArtist.setText(currentPlayingSong.getArtist());
 
         Glide.with(this)
-                .load(audioModel.getAlbumArtUri())
+                .load(currentPlayingSong.getAlbumArtUri())
                 .placeholder(R.drawable.ic_music_note)
                 .error(R.drawable.ic_music_note)
                 .into(ivPlayerArt);
+
+        MediaItem mediaItem = MediaItem.fromUri(currentPlayingSong.getContentUri());
+        player.setMediaItem(mediaItem);
+        player.prepare();
+        player.play();
     }
 
-    private void onPlayPauseClicked() {
-        // Playback control logic will be connected in Phase 5
+    private void togglePlayPause() {
+        if (audioList.isEmpty()) {
+            return;
+        }
+
+        if (currentPlayingIndex == -1) {
+            playSong(0);
+            return;
+        }
+
+        if (player.isPlaying()) {
+            player.pause();
+        } else {
+            player.play();
+        }
     }
 
-    private void onPreviousClicked() {
-        // Previous track logic will be connected in Phase 5
+    private void playNext() {
+        if (audioList.isEmpty()) {
+            return;
+        }
+        int nextIndex = (currentPlayingIndex + 1) % audioList.size();
+        playSong(nextIndex);
     }
 
-    private void onNextClicked() {
-        // Next track logic will be connected in Phase 5
+    private void playPrevious() {
+        if (audioList.isEmpty()) {
+            return;
+        }
+        int prevIndex = (currentPlayingIndex - 1 + audioList.size()) % audioList.size();
+        playSong(prevIndex);
+    }
+
+    private void updatePlayPauseIcon(boolean isPlaying) {
+        btnPlayPause.setIconResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (player != null) {
+            player.release();
+            player = null;
+        }
     }
 }
