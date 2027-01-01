@@ -4,6 +4,8 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.SeekBar;
@@ -30,10 +32,12 @@ import com.bumptech.glide.Glide;
 import com.gloo.musicplayer.adapter.MusicAdapter;
 import com.gloo.musicplayer.model.AudioModel;
 import com.gloo.musicplayer.repository.MusicRepository;
+import com.gloo.musicplayer.util.TimeUtils;
 import com.google.android.material.button.MaterialButton;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSongClickListener {
 
@@ -64,6 +68,21 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
 
     private AudioModel currentPlayingSong;
     private int currentPlayingIndex = -1;
+    private boolean isUserSeeking = false;
+
+    // Handler for real-time progress update
+    private final Handler updateHandler = new Handler(Looper.getMainLooper());
+    private final Runnable updateProgressRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (player != null && player.isPlaying() && !isUserSeeking) {
+                long currentPos = player.getCurrentPosition();
+                long duration = player.getDuration();
+                updateProgressUI(currentPos, duration);
+                updateHandler.postDelayed(this, 500);
+            }
+        }
+    };
 
     private final ActivityResultLauncher<String> storagePermissionLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), isGranted -> {
@@ -94,6 +113,7 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
         initViews();
         setupRecyclerView();
         initPlayer();
+        setupSeekBar();
 
         musicRepository = new MusicRepository();
 
@@ -132,12 +152,49 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
         rvMusicList.setAdapter(musicAdapter);
     }
 
+    private void setupSeekBar() {
+        seekBarPlayback.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser && player != null) {
+                    long duration = player.getDuration();
+                    long currentPos = progress;
+                    long remainingMs = Math.max(0, duration - currentPos);
+                    tvCurrentTime.setText(TimeUtils.formatDuration(currentPos));
+                    tvRemainingTime.setText(String.format(Locale.getDefault(), "-%s", TimeUtils.formatDuration(remainingMs)));
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                isUserSeeking = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                if (player != null) {
+                    player.seekTo(seekBar.getProgress());
+                }
+                isUserSeeking = false;
+                startProgressUpdater();
+            }
+        });
+    }
+
     private void initPlayer() {
         player = new ExoPlayer.Builder(this).build();
         player.addListener(new Player.Listener() {
             @Override
             public void onPlaybackStateChanged(int playbackState) {
-                if (playbackState == Player.STATE_ENDED) {
+                if (playbackState == Player.STATE_READY) {
+                    long duration = player.getDuration();
+                    if (duration > 0) {
+                        seekBarPlayback.setMax((int) duration);
+                        tvTotalTime.setText(TimeUtils.formatDuration(duration));
+                    }
+                    startProgressUpdater();
+                } else if (playbackState == Player.STATE_ENDED) {
+                    stopProgressUpdater();
                     playNext();
                 }
             }
@@ -145,14 +202,41 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
             @Override
             public void onIsPlayingChanged(boolean isPlaying) {
                 updatePlayPauseIcon(isPlaying);
+                if (isPlaying) {
+                    startProgressUpdater();
+                } else {
+                    stopProgressUpdater();
+                }
             }
 
             @Override
             public void onPlayerError(@NonNull PlaybackException error) {
                 Toast.makeText(MainActivity.this, "Playback error: " + error.getMessage(), Toast.LENGTH_SHORT).show();
                 updatePlayPauseIcon(false);
+                stopProgressUpdater();
             }
         });
+    }
+
+    private void startProgressUpdater() {
+        updateHandler.removeCallbacks(updateProgressRunnable);
+        updateHandler.post(updateProgressRunnable);
+    }
+
+    private void stopProgressUpdater() {
+        updateHandler.removeCallbacks(updateProgressRunnable);
+    }
+
+    private void updateProgressUI(long currentPos, long duration) {
+        if (duration > 0) {
+            seekBarPlayback.setMax((int) duration);
+            seekBarPlayback.setProgress((int) currentPos);
+
+            long remainingMs = Math.max(0, duration - currentPos);
+            tvCurrentTime.setText(TimeUtils.formatDuration(currentPos));
+            tvRemainingTime.setText(String.format(Locale.getDefault(), "-%s", TimeUtils.formatDuration(remainingMs)));
+            tvTotalTime.setText(TimeUtils.formatDuration(duration));
+        }
     }
 
     private boolean hasStoragePermission() {
@@ -194,8 +278,7 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
             rvMusicList.setVisibility(View.VISIBLE);
             layoutEmptyState.setVisibility(View.GONE);
             musicAdapter.setAudioList(audioList);
-            tvSongCount.setText(String.format(java.util.Locale.getDefault(), "%d tracks available", audioList.size()));
-
+            tvSongCount.setText(String.format(Locale.getDefault(), "%d tracks available", audioList.size()));
         }
     }
 
@@ -222,6 +305,7 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
 
         tvPlayerTitle.setText(currentPlayingSong.getTitle());
         tvPlayerArtist.setText(currentPlayingSong.getArtist());
+        tvTotalTime.setText(TimeUtils.formatDuration(currentPlayingSong.getDuration()));
 
         Glide.with(this)
                 .load(currentPlayingSong.getAlbumArtUri())
@@ -275,6 +359,7 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        stopProgressUpdater();
         if (player != null) {
             player.release();
             player = null;
