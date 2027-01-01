@@ -71,7 +71,17 @@
             android:text="No music files found"
             android:textColor="#757575"
             android:textSize="16sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnRetryPermission"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Grant Permission"
+            android:visibility="gone" />
     </LinearLayout>
+
 
     <!-- Music List -->
     <androidx.recyclerview.widget.RecyclerView

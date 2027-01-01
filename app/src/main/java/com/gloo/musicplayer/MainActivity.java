@@ -63,6 +63,7 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
     private View layoutEmptyState;
     private TextView tvEmptyMessage;
     private TextView tvSongCount;
+    private MaterialButton btnRetryPermission;
 
     // Bottom Player UI
     private ImageView ivPlayerArt;
@@ -140,6 +141,7 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
         layoutEmptyState = findViewById(R.id.layoutEmptyState);
         tvEmptyMessage = findViewById(R.id.tvEmptyMessage);
         tvSongCount = findViewById(R.id.tvSongCount);
+        btnRetryPermission = findViewById(R.id.btnRetryPermission);
 
         ivPlayerArt = findViewById(R.id.ivPlayerArt);
         tvPlayerTitle = findViewById(R.id.tvPlayerTitle);
@@ -155,6 +157,7 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
         btnPlayPause.setOnClickListener(v -> togglePlayPause());
         btnPrevious.setOnClickListener(v -> playPrevious());
         btnNext.setOnClickListener(v -> playNext());
+        btnRetryPermission.setOnClickListener(v -> requestStoragePermission());
     }
 
     private void setupRecyclerView() {
@@ -323,11 +326,13 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
         if (audioList.isEmpty()) {
             rvMusicList.setVisibility(View.GONE);
             layoutEmptyState.setVisibility(View.VISIBLE);
+            btnRetryPermission.setVisibility(View.GONE);
             tvEmptyMessage.setText("No audio files found on device");
             tvSongCount.setText("0 tracks available");
         } else {
             rvMusicList.setVisibility(View.VISIBLE);
             layoutEmptyState.setVisibility(View.GONE);
+            btnRetryPermission.setVisibility(View.GONE);
             musicAdapter.setAudioList(audioList);
             tvSongCount.setText(String.format(Locale.getDefault(), "%d tracks available", audioList.size()));
             if (player != null && player.getCurrentMediaItem() != null) {
@@ -339,6 +344,7 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
     private void showPermissionDeniedState() {
         rvMusicList.setVisibility(View.GONE);
         layoutEmptyState.setVisibility(View.VISIBLE);
+        btnRetryPermission.setVisibility(View.VISIBLE);
         tvEmptyMessage.setText("Storage permission required to read music files");
         tvSongCount.setText("Permission denied");
     }
@@ -423,6 +429,20 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
 
     private void updatePlayPauseIcon(boolean isPlaying) {
         btnPlayPause.setIconResource(isPlaying ? R.drawable.ic_pause : R.drawable.ic_play);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (player != null && player.isPlaying()) {
+            startProgressUpdater();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        stopProgressUpdater();
     }
 
     @Override
