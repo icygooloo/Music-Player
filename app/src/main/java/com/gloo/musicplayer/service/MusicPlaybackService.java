@@ -1,18 +1,51 @@
 package com.gloo.musicplayer.service;
 
+import android.content.Intent;
+
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
 
 /**
- * Service for managing background music playback and MediaSession lifecycle.
+ * Foreground Service for persistent background audio playback using Media3 ExoPlayer and MediaSession.
  */
 public class MusicPlaybackService extends MediaSessionService {
 
-    @Nullable
+    private MediaSession mediaSession;
+    private ExoPlayer player;
+
     @Override
-    public MediaSession onGetSession(@androidx.annotation.NonNull MediaSession.ControllerInfo controllerInfo) {
-        return null;
+    public void onCreate() {
+        super.onCreate();
+        player = new ExoPlayer.Builder(this).build();
+        mediaSession = new MediaSession.Builder(this, player).build();
     }
 
+    @Nullable
+    @Override
+    public MediaSession onGetSession(@NonNull MediaSession.ControllerInfo controllerInfo) {
+        return mediaSession;
+    }
+
+    @Override
+    public void onTaskRemoved(@Nullable Intent rootIntent) {
+        if (player != null) {
+            if (!player.getPlayWhenReady() || player.getMediaItemCount() == 0) {
+                stopSelf();
+            }
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (mediaSession != null) {
+            mediaSession.getPlayer().release();
+            mediaSession.release();
+            mediaSession = null;
+            player = null;
+        }
+        super.onDestroy();
+    }
 }

@@ -1,11 +1,13 @@
 package com.gloo.musicplayer;
 
 import android.Manifest;
+import android.content.ComponentName;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.SeekBar;
@@ -22,9 +24,11 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
-import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.session.MediaController;
+import androidx.media3.session.SessionToken;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -32,21 +36,27 @@ import com.bumptech.glide.Glide;
 import com.gloo.musicplayer.adapter.MusicAdapter;
 import com.gloo.musicplayer.model.AudioModel;
 import com.gloo.musicplayer.repository.MusicRepository;
+import com.gloo.musicplayer.service.MusicPlaybackService;
 import com.gloo.musicplayer.util.TimeUtils;
 import com.google.android.material.button.MaterialButton;
+import com.google.common.util.concurrent.ListenableFuture;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutionException;
 
 public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSongClickListener {
+
+    private static final String TAG = "MainActivity";
 
     private MusicRepository musicRepository;
     private List<AudioModel> audioList = new ArrayList<>();
     private MusicAdapter musicAdapter;
 
-    // ExoPlayer instance
-    private ExoPlayer player;
+    // Media3 MediaController bound to MusicPlaybackService
+    private ListenableFuture<MediaController> controllerFuture;
+    private Player player;
 
     // UI Components
     private RecyclerView rvMusicList;
@@ -112,7 +122,6 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
 
         initViews();
         setupRecyclerView();
-        initPlayer();
         setupSeekBar();
 
         musicRepository = new MusicRepository();
@@ -122,6 +131,8 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
         } else {
             requestStoragePermission();
         }
+
+        initMediaController();
     }
 
     private void initViews() {
@@ -158,9 +169,8 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (fromUser && player != null) {
                     long duration = player.getDuration();
-                    long currentPos = progress;
-                    long remainingMs = Math.max(0, duration - currentPos);
-                    tvCurrentTime.setText(TimeUtils.formatDuration(currentPos));
+                    long remainingMs = Math.max(0, duration - progress);
+                    tvCurrentTime.setText(TimeUtils.formatDuration(progress));
                     tvRemainingTime.setText(String.format(Locale.getDefault(), "-%s", TimeUtils.formatDuration(remainingMs)));
                 }
             }
@@ -181,8 +191,23 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
         });
     }
 
-    private void initPlayer() {
-        player = new ExoPlayer.Builder(this).build();
+    private void initMediaController() {
+        SessionToken sessionToken = new SessionToken(this, new ComponentName(this, MusicPlaybackService.class));
+        controllerFuture = new MediaController.Builder(this, sessionToken).buildAsync();
+        controllerFuture.addListener(() -> {
+            try {
+                MediaController controller = controllerFuture.get();
+                player = controller;
+                onMediaControllerConnected();
+            } catch (ExecutionException | InterruptedException e) {
+                Log.e(TAG, "Error connecting MediaController to MusicPlaybackService", e);
+            }
+        }, ContextCompat.getMainExecutor(this));
+    }
+
+    private void onMediaControllerConnected() {
+        if (player == null) return;
+
         player.addListener(new Player.Listener() {
             @Override
             public void onPlaybackStateChanged(int playbackState) {
@@ -216,6 +241,32 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
                 stopProgressUpdater();
             }
         });
+
+        if (player.getCurrentMediaItem() != null) {
+            syncPlayerUIWithCurrentState();
+        }
+    }
+
+    private void syncPlayerUIWithCurrentState() {
+        if (player == null || audioList == null || audioList.isEmpty()) return;
+
+        MediaItem item = player.getCurrentMediaItem();
+        if (item != null && item.localConfiguration != null) {
+            String uriString = item.localConfiguration.uri.toString();
+            for (int i = 0; i < audioList.size(); i++) {
+                if (audioList.get(i).getContentUri().toString().equals(uriString)) {
+                    currentPlayingIndex = i;
+                    currentPlayingSong = audioList.get(i);
+                    musicAdapter.setSelectedPosition(i);
+                    updateSongUI(currentPlayingSong);
+                    updatePlayPauseIcon(player.isPlaying());
+                    if (player.getDuration() > 0) {
+                        updateProgressUI(player.getCurrentPosition(), player.getDuration());
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     private void startProgressUpdater() {
@@ -279,6 +330,9 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
             layoutEmptyState.setVisibility(View.GONE);
             musicAdapter.setAudioList(audioList);
             tvSongCount.setText(String.format(Locale.getDefault(), "%d tracks available", audioList.size()));
+            if (player != null && player.getCurrentMediaItem() != null) {
+                syncPlayerUIWithCurrentState();
+            }
         }
     }
 
@@ -295,32 +349,47 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
     }
 
     public void playSong(int index) {
-        if (audioList.isEmpty() || index < 0 || index >= audioList.size()) {
+        if (audioList.isEmpty() || index < 0 || index >= audioList.size() || player == null) {
             return;
         }
 
         currentPlayingIndex = index;
         currentPlayingSong = audioList.get(index);
         musicAdapter.setSelectedPosition(index);
+        updateSongUI(currentPlayingSong);
 
-        tvPlayerTitle.setText(currentPlayingSong.getTitle());
-        tvPlayerArtist.setText(currentPlayingSong.getArtist());
-        tvTotalTime.setText(TimeUtils.formatDuration(currentPlayingSong.getDuration()));
+        MediaMetadata metadata = new MediaMetadata.Builder()
+                .setTitle(currentPlayingSong.getTitle())
+                .setArtist(currentPlayingSong.getArtist())
+                .setAlbumTitle(currentPlayingSong.getAlbum())
+                .setArtworkUri(currentPlayingSong.getAlbumArtUri())
+                .build();
 
-        Glide.with(this)
-                .load(currentPlayingSong.getAlbumArtUri())
-                .placeholder(R.drawable.ic_music_note)
-                .error(R.drawable.ic_music_note)
-                .into(ivPlayerArt);
+        MediaItem mediaItem = new MediaItem.Builder()
+                .setUri(currentPlayingSong.getContentUri())
+                .setMediaMetadata(metadata)
+                .build();
 
-        MediaItem mediaItem = MediaItem.fromUri(currentPlayingSong.getContentUri());
         player.setMediaItem(mediaItem);
         player.prepare();
         player.play();
     }
 
+    private void updateSongUI(AudioModel song) {
+        if (song == null) return;
+        tvPlayerTitle.setText(song.getTitle());
+        tvPlayerArtist.setText(song.getArtist());
+        tvTotalTime.setText(TimeUtils.formatDuration(song.getDuration()));
+
+        Glide.with(this)
+                .load(song.getAlbumArtUri())
+                .placeholder(R.drawable.ic_music_note)
+                .error(R.drawable.ic_music_note)
+                .into(ivPlayerArt);
+    }
+
     private void togglePlayPause() {
-        if (audioList.isEmpty()) {
+        if (audioList.isEmpty() || player == null) {
             return;
         }
 
@@ -360,9 +429,9 @@ public class MainActivity extends AppCompatActivity implements MusicAdapter.OnSo
     protected void onDestroy() {
         super.onDestroy();
         stopProgressUpdater();
-        if (player != null) {
-            player.release();
-            player = null;
+        if (controllerFuture != null) {
+            MediaController.releaseFuture(controllerFuture);
+            controllerFuture = null;
         }
     }
 }
