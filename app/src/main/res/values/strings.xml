@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Music Player</string>
+    <string name="notification_channel_name">Music Playback</string>
+    <string name="notification_channel_desc">Controls and notifications for active music playback</string>
 </resources>
